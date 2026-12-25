@@ -6,11 +6,20 @@ import java.io.File
 data class InstallResult(val success: Boolean, val message: String, val targetPath: String? = null)
 
 /**
- * Installs a bootanimation.zip into the system using root (libsu).
- * Requires an unlocked bootloader with verity/verification disabled, which is
- * already the case on this device after rooting.
+ * Installs a bootanimation.zip using root (libsu).
+ *
+ * Primary method: a tiny Magisk module under /data/adb/modules. Magisk overlays
+ * the file onto the (read-only) system/product partition at boot, so we never
+ * have to remount a locked partition. This is the reliable path on modern
+ * Android (A/B, dynamic partitions, verity).
+ *
+ * Fallback: direct remount + copy, for older rooted devices where the partition
+ * is actually writable (e.g. LineageOS on much older hardware).
  */
 object RootInstaller {
+
+    private const val MODULE_ID = "bootsmith_boot"
+    private const val MODULE_DIR = "/data/adb/modules/$MODULE_ID"
 
     init {
         Shell.enableVerboseLogging = false
@@ -30,6 +39,10 @@ object RootInstaller {
 
     fun isRooted(): Boolean = Shell.getShell().isRoot
 
+    /** True if a Magisk install is present (module support available). */
+    fun hasMagisk(): Boolean =
+        Shell.cmd("test -d /data/adb/modules").exec().isSuccess
+
     /** Where the active bootanimation.zip lives (or where it should go). */
     fun resolveTargetDir(): String {
         for (d in CANDIDATE_DIRS) {
@@ -41,6 +54,13 @@ object RootInstaller {
         return "/product/media"
     }
 
+    /** Maps a real system dir to its path inside a Magisk module. */
+    private fun moduleMirrorPath(dir: String): String = when {
+        dir.startsWith("/system_ext") -> "$MODULE_DIR/system/system_ext/media"
+        dir.startsWith("/system/") || dir == "/system/media" -> "$MODULE_DIR/system/media"
+        else -> "$MODULE_DIR/system/product/media" // product and oem both overlay here
+    }
+
     private fun mountPointOf(dir: String): String = when {
         dir.startsWith("/product") -> "/product"
         dir.startsWith("/system_ext") -> "/system_ext"
@@ -49,9 +69,51 @@ object RootInstaller {
     }
 
     fun install(localZip: File, backupDir: File): InstallResult {
-        if (!isRooted()) return InstallResult(false, "Root access was denied.")
-        if (!localZip.exists()) return InstallResult(false, "Built file is missing.")
+        if (!isRooted()) return InstallResult(false, "Root access was denied. Open Magisk \u2192 Superuser and grant BootSmith.")
+        if (!localZip.exists()) return InstallResult(false, "Built file is missing \u2014 try rebuilding it.")
 
+        return if (hasMagisk()) installAsModule(localZip)
+        else installDirect(localZip, backupDir)
+    }
+
+    private fun installAsModule(localZip: File): InstallResult {
+        val targetDir = resolveTargetDir()
+        val mirrorDir = moduleMirrorPath(targetDir)
+        val mirrorFile = "$mirrorDir/bootanimation.zip"
+        val overlayTarget = "$targetDir/bootanimation.zip"
+
+        val prop = """
+            id=$MODULE_ID
+            name=BootSmith Boot Animation
+            version=1
+            versionCode=1
+            author=BootSmith
+            description=Custom boot animation installed by BootSmith (overlays $overlayTarget)
+        """.trimIndent()
+
+        val cmds = buildList {
+            add("mkdir -p $mirrorDir")
+            add("cp -f '${localZip.absolutePath}' '$mirrorFile'")
+            add("chmod 644 '$mirrorFile'")
+            add("chmod 755 $MODULE_DIR")
+            // module.prop
+            add("cat > $MODULE_DIR/module.prop <<'EOF'\n$prop\nEOF")
+            add("chmod 644 $MODULE_DIR/module.prop")
+            // make sure Magisk doesn't think it's pending removal / disabled
+            add("rm -f $MODULE_DIR/remove $MODULE_DIR/disable")
+        }
+        val res = Shell.cmd(*cmds.toTypedArray()).exec()
+
+        val ok = Shell.cmd("test -f '$mirrorFile' && cmp -s '${localZip.absolutePath}' '$mirrorFile'").exec().isSuccess
+        return if (ok) {
+            InstallResult(true, "Installed as a Magisk module. Reboot to see it.", overlayTarget)
+        } else {
+            val err = (res.out + res.err).joinToString("\n").trim().take(400)
+            InstallResult(false, "Module install failed: ${err.ifBlank { "could not write to $mirrorFile" }}", overlayTarget)
+        }
+    }
+
+    private fun installDirect(localZip: File, backupDir: File): InstallResult {
         val dir = resolveTargetDir()
         val target = "$dir/bootanimation.zip"
         val mp = mountPointOf(dir)
@@ -61,9 +123,8 @@ object RootInstaller {
         val cmds = buildList {
             add("mount -o rw,remount $mp 2>/dev/null || mount -o rw,remount / 2>/dev/null || true")
             add("mkdir -p $dir")
-            // back up the current one once
-            add("if [ -f $target ] && [ ! -f ${backup.absolutePath} ]; then cp -f $target ${backup.absolutePath}; fi")
-            add("cp -f ${localZip.absolutePath} $target")
+            add("if [ -f $target ] && [ ! -f '${backup.absolutePath}' ]; then cp -f $target '${backup.absolutePath}'; fi")
+            add("cp -f '${localZip.absolutePath}' $target")
             add("chmod 644 $target")
             add("chown root:root $target 2>/dev/null || true")
             add("restorecon $target 2>/dev/null || chcon u:object_r:system_file:s0 $target 2>/dev/null || true")
@@ -71,18 +132,26 @@ object RootInstaller {
         }
         val res = Shell.cmd(*cmds.toTypedArray()).exec()
 
-        // verify
-        val ok = Shell.cmd("test -f $target && cmp -s ${localZip.absolutePath} $target").exec().isSuccess
+        val ok = Shell.cmd("test -f $target && cmp -s '${localZip.absolutePath}' $target").exec().isSuccess
         return if (ok) {
             InstallResult(true, "Installed to $target. Reboot to see it.", target)
         } else {
-            val err = (res.out + res.err).joinToString("\n").take(300)
-            InstallResult(false, "Install failed. $err", target)
+            val err = (res.out + res.err).joinToString("\n").trim().take(400)
+            InstallResult(false, "Direct install failed (partition is read-only): ${err.ifBlank { "remount rejected" }}", target)
         }
     }
 
     fun restoreStock(backupDir: File): InstallResult {
         if (!isRooted()) return InstallResult(false, "Root access was denied.")
+
+        // Module install: removing the module restores the stock animation on reboot.
+        if (Shell.cmd("test -d $MODULE_DIR").exec().isSuccess) {
+            val ok = Shell.cmd("rm -rf $MODULE_DIR").exec().isSuccess
+            return if (ok) InstallResult(true, "Removed the custom boot screen. Reboot to restore the original.")
+            else InstallResult(false, "Could not remove the module.")
+        }
+
+        // Direct install: restore from backup.
         val backup = File(backupDir, "bootanimation.backup.zip")
         if (!backup.exists()) return InstallResult(false, "No backup saved yet.")
         val dir = resolveTargetDir()
@@ -90,7 +159,7 @@ object RootInstaller {
         val mp = mountPointOf(dir)
         val ok = Shell.cmd(
             "mount -o rw,remount $mp 2>/dev/null || true",
-            "cp -f ${backup.absolutePath} $target",
+            "cp -f '${backup.absolutePath}' $target",
             "chmod 644 $target",
             "restorecon $target 2>/dev/null || true",
             "mount -o ro,remount $mp 2>/dev/null || true"
