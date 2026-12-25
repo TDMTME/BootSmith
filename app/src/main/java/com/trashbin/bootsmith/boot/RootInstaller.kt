@@ -68,15 +68,15 @@ object RootInstaller {
         else -> "/system"
     }
 
-    fun install(localZip: File, backupDir: File): InstallResult {
+    fun install(localZip: File, backupDir: File, enableSound: Boolean = false): InstallResult {
         if (!isRooted()) return InstallResult(false, "Root access was denied. Open Magisk \u2192 Superuser and grant BootSmith.")
         if (!localZip.exists()) return InstallResult(false, "Built file is missing \u2014 try rebuilding it.")
 
-        return if (hasMagisk()) installAsModule(localZip)
+        return if (hasMagisk()) installAsModule(localZip, enableSound)
         else installDirect(localZip, backupDir)
     }
 
-    private fun installAsModule(localZip: File): InstallResult {
+    private fun installAsModule(localZip: File, enableSound: Boolean): InstallResult {
         val targetDir = resolveTargetDir()
         val mirrorDir = moduleMirrorPath(targetDir)
         val mirrorFile = "$mirrorDir/bootanimation.zip"
@@ -99,6 +99,13 @@ object RootInstaller {
             // module.prop
             add("cat > $MODULE_DIR/module.prop <<'EOF'\n$prop\nEOF")
             add("chmod 644 $MODULE_DIR/module.prop")
+            // enable boot audio via a module system.prop (Magisk sets it at boot)
+            if (enableSound) {
+                add("printf 'persist.sys.bootanim.play_sound=1\\n' > $MODULE_DIR/system.prop")
+                add("chmod 644 $MODULE_DIR/system.prop")
+            } else {
+                add("rm -f $MODULE_DIR/system.prop")
+            }
             // make sure Magisk doesn't think it's pending removal / disabled
             add("rm -f $MODULE_DIR/remove $MODULE_DIR/disable")
         }

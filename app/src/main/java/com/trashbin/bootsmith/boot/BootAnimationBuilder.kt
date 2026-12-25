@@ -30,7 +30,8 @@ data class BuildOptions(
 
 data class BuildResult(
     val frameCount: Int,
-    val thumbnail: Bitmap
+    val thumbnail: Bitmap,
+    val hasSound: Boolean
 )
 
 /**
@@ -45,6 +46,7 @@ object BootAnimationBuilder {
         mime: String?,
         opts: BuildOptions,
         outZip: File,
+        audioSource: Uri? = null,
         onProgress: (Int, Int) -> Unit
     ): BuildResult {
         val frames: List<Bitmap> = when {
@@ -60,10 +62,12 @@ object BootAnimationBuilder {
             scaleToCanvas(bmp, opts)
         }
 
-        writeZip(scaled, opts, outZip)
+        val wav = audioSource?.let { AudioExtractor.extractToWav(ctx, it, opts.maxSeconds) }
+
+        writeZip(scaled, opts, outZip, wav)
         val thumb = Bitmap.createScaledBitmap(scaled.first(), opts.width / 4, opts.height / 4, true)
         scaled.forEach { if (it != scaled.first()) it.recycle() }
-        return BuildResult(scaled.size, thumb)
+        return BuildResult(scaled.size, thumb, hasSound = wav != null)
     }
 
     // ---- decoders ----
@@ -151,7 +155,7 @@ object BootAnimationBuilder {
 
     // ---- zip (bootanimation requires STORED/no compression) ----
 
-    private fun writeZip(frames: List<Bitmap>, opts: BuildOptions, outZip: File) {
+    private fun writeZip(frames: List<Bitmap>, opts: BuildOptions, outZip: File, audioWav: ByteArray?) {
         outZip.parentFile?.mkdirs()
         ZipOutputStream(FileOutputStream(outZip)).use { zos ->
             zos.setMethod(ZipOutputStream.STORED)
@@ -166,6 +170,11 @@ object BootAnimationBuilder {
                 bmp.compress(Bitmap.CompressFormat.JPEG, opts.jpegQuality, baos)
                 val name = "part0/" + i.toString().padStart(5, '0') + ".jpg"
                 putStored(zos, name, baos.toByteArray())
+            }
+
+            // bootanimation plays this when part0 starts
+            if (audioWav != null) {
+                putStored(zos, "part0/audio.wav", audioWav)
             }
         }
     }

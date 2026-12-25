@@ -151,7 +151,8 @@ fun HomeScreen(onCreate: () -> Unit) {
                                 val r = withContext(Dispatchers.IO) {
                                     RootInstaller.install(
                                         item.zipFile(ctx),
-                                        File(ctx.filesDir, "backup")
+                                        File(ctx.filesDir, "backup"),
+                                        enableSound = item.hasSound
                                     )
                                 }
                                 busy = false

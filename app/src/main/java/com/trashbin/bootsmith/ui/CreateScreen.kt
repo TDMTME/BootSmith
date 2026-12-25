@@ -81,6 +81,8 @@ fun CreateScreen(onDone: () -> Unit, onCancel: () -> Unit) {
     var fit by remember { mutableStateOf(FitMode.FILL) }
     var loop by remember { mutableStateOf(true) }
     var sound by remember { mutableStateOf(false) }
+    var soundUri by remember { mutableStateOf<Uri?>(null) }
+    var soundName by remember { mutableStateOf<String?>(null) }
 
     var building by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf(0f) }
@@ -96,6 +98,15 @@ fun CreateScreen(onDone: () -> Unit, onCancel: () -> Unit) {
             if (name.isBlank() || name == "My boot screen") {
                 name = (pickedName ?: "boot").substringBeforeLast('.')
             }
+        }
+    }
+
+    val soundPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { result ->
+        if (result != null) {
+            soundUri = result
+            soundName = queryName(ctx, result) ?: "selected sound"
         }
     }
 
@@ -178,14 +189,45 @@ fun CreateScreen(onDone: () -> Unit, onCancel: () -> Unit) {
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("Play sound")
+                            Text("Play sound at boot")
                             Text(
-                                "Experimental — many ROMs ignore boot audio.",
+                                "Needs ROM support — may not play on every build.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         Switch(checked = sound, onCheckedChange = { sound = it }, enabled = !building)
+                    }
+                    if (sound) {
+                        Spacer(Modifier.height(8.dp))
+                        val srcIsVideo = mime?.startsWith("video") == true
+                        val soundSummary = when {
+                            soundName != null -> "Sound: $soundName"
+                            srcIsVideo -> "Using the video's own audio."
+                            else -> "No audio in that file — pick a sound below."
+                        }
+                        Text(
+                            soundSummary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { soundPicker.launch(arrayOf("audio/*")) },
+                                enabled = !building
+                            ) {
+                                Icon(Icons.Filled.FileOpen, null)
+                                Spacer(Modifier.width(8.dp))
+                                Text(if (soundName != null) "Change sound" else "Choose sound")
+                            }
+                            if (soundName != null) {
+                                OutlinedButton(
+                                    onClick = { soundUri = null; soundName = null },
+                                    enabled = !building
+                                ) { Text("Clear") }
+                            }
+                        }
                     }
 
                     Spacer(Modifier.height(4.dp))
@@ -229,8 +271,11 @@ fun CreateScreen(onDone: () -> Unit, onCancel: () -> Unit) {
                                     loop = loop
                                 )
                                 val outZip = java.io.File(BootLibrary.dir(ctx), "$id.zip")
+                                val audioSource = if (sound) {
+                                    soundUri ?: if (mime?.startsWith("video") == true) src else null
+                                } else null
                                 val result = BootAnimationBuilder.build(
-                                    ctx, src, mime, opts, outZip
+                                    ctx, src, mime, opts, outZip, audioSource
                                 ) { done, total -> progress = done.toFloat() / total }
                                 // thumbnail
                                 FileOutputStream(java.io.File(BootLibrary.dir(ctx), "$id.png")).use { os ->
@@ -243,7 +288,7 @@ fun CreateScreen(onDone: () -> Unit, onCancel: () -> Unit) {
                                     height = screenH,
                                     fps = fps.roundToInt(),
                                     frameCount = result.frameCount,
-                                    hasSound = sound,
+                                    hasSound = result.hasSound,
                                     createdAt = System.currentTimeMillis()
                                 )
                             }
