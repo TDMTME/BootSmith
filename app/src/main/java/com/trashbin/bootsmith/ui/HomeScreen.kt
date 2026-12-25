@@ -48,6 +48,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.trashbin.bootsmith.BuildConfig
 import com.trashbin.bootsmith.boot.RootInstaller
 import com.trashbin.bootsmith.data.BootItem
 import com.trashbin.bootsmith.data.BootLibrary
@@ -72,6 +73,18 @@ fun HomeScreen(onCreate: () -> Unit) {
             TopAppBar(title = { Text("BootSmith", fontWeight = FontWeight.SemiBold) })
         },
         snackbarHost = { SnackbarHost(snackbar) },
+        bottomBar = {
+            Box(
+                Modifier.fillMaxWidth().padding(10.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    "BootSmith ${BuildConfig.VERSION_NAME} · ${BuildConfig.GIT_SHA}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
         floatingActionButton = {
             ExtendedFloatingActionButton(
                 onClick = onCreate,

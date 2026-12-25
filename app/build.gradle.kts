@@ -12,8 +12,11 @@ android {
         applicationId = "com.trashbin.bootsmith"
         minSdk = 31
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
+
+        val sha = System.getenv("GITHUB_SHA")?.take(7) ?: "local"
+        buildConfigField("String", "GIT_SHA", "\"$sha\"")
     }
 
     buildTypes {
@@ -31,6 +34,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
     packaging {
         resources {
